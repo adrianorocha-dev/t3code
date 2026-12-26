@@ -2123,6 +2123,7 @@ function ThreadDetailBody(
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
+                      onResume={props.onResumeQueue}
                     />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

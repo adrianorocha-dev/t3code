@@ -122,6 +122,7 @@ import { routineSpan } from "@t3tools/shared/observability";
 import { applyClaudePromptEffortPrefix, SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+import { CLAUDE_PLAN_LIMIT_CODE } from "@t3tools/shared/usageLimits";
 import {
   CLAUDE_RESUME_COMPACTION_COMPACT_ANSWER,
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
@@ -276,6 +277,7 @@ import {
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
+  claudePlanLimitReached,
   claudeRateLimitEventToUpdate,
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
@@ -6438,6 +6440,15 @@ const CLAUDE_USAGE_LIMIT_WINDOWS = {
   overage: "overage",
 } satisfies Record<NonNullable<SDKRateLimitInfo["rateLimitType"]>, string>;
 
+const claudePlanLimitFailure = (resetAt: string | null) =>
+  makeProviderFailure({
+    class: "usage_limit",
+    code: CLAUDE_PLAN_LIMIT_CODE,
+    message: "Claude plan limit reached. Stopped instead of using extra usage.",
+    retryable: false,
+    resetAt,
+  });
+
 const CLAUDE_USAGE_LIMIT_MAX_WAIT_MS = 30 * 24 * 60 * 60 * 1000;
 
 function describeClaudeUsageLimit(
@@ -6472,7 +6483,8 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 }
 
 interface ActiveClaudeTurnContext {
-  retryBudgetFailure?: OrchestrationV2ProviderFailure;
+  // Set when T3 itself stops the turn, which then settles failed with this reason.
+  stopFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
   // Interrupted once the silence clears, so the session scope stops holding this context.
@@ -7334,6 +7346,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
   // Adapter-wide because an idle provider session closes before the user resends.
   const missingNativeThreads = new Set<string>();
+  // Every thread on this instance shares the account's plan, so one thread's report holds them all.
+  let planLimitResetAt: string | null = null;
   const resolveSettings = adapterOptions.resolveSettings ?? resolveClaudeSettings;
   const resolveBypassAvailability = (cwd: string | null) =>
     resolveClaudeModeAvailability({
@@ -8717,7 +8731,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         ) {
           // A user Stop already in flight keeps its interrupted outcome.
           if ((yield* Ref.get(interruptedTurns)).has(context.providerTurnId)) return;
-          context.retryBudgetFailure = failure;
+          context.stopFailure = failure;
           const liveQuery = yield* Ref.get(queryContext);
           yield* interruptTurn({
             providerThread: context.input.providerThread,
@@ -8743,6 +8757,58 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           yield* endSubagentCallsOfClosedQuery(liveQuery.nativeThreadId, "interrupted");
           yield* Deferred.succeed(liveQuery.closed, undefined);
         });
+
+        const hasRunningSubagents = Effect.fnUntraced(function* (live: ClaudeLiveQueryContext) {
+          return [...(yield* Ref.get(sessionSubagentsByTaskId)).values()].some(
+            (subagent) =>
+              subagent.task.status === "running" &&
+              !live.subagentsFromEarlierProcesses.has(subagent),
+          );
+        });
+
+        const stopTurnAtPlanLimit = Effect.fn("ClaudeAdapter.stopTurnAtPlanLimit")(function* (
+          context: ActiveClaudeTurnContext,
+          liveQuery: ClaudeLiveQueryContext,
+        ) {
+          if (context.stopFailure === undefined) return;
+          yield* failStalledTurn(
+            context,
+            context.stopFailure,
+            Effect.map(Ref.get(activeTurn), (active) => active === context),
+          );
+          // A reply that ended first leaves the process, and any subagents in it, running.
+          if (
+            (yield* Ref.get(activeTurn)) === null &&
+            (yield* Ref.get(queryContext))?.query === liveQuery.query &&
+            (yield* hasRunningSubagents(liveQuery))
+          ) {
+            yield* closeLiveQueryForNativeThread(liveQuery.nativeThreadId);
+          }
+        });
+
+        const beginPlanLimitStop = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+          liveQuery: ClaudeLiveQueryContext,
+          resetAt: string | null,
+        ) {
+          if (
+            context.stopFailure !== undefined ||
+            (yield* Ref.get(interruptedTurns)).has(context.providerTurnId)
+          ) {
+            return;
+          }
+          context.stopFailure = claudePlanLimitFailure(resetAt);
+          yield* Effect.forkIn(stopTurnAtPlanLimit(context, liveQuery), sessionScope);
+        });
+
+        const planLimitAhead = Effect.map(DateTime.now, (now) =>
+          planLimitResetAt !== null && Date.parse(planLimitResetAt) > DateTime.toEpochMillis(now)
+            ? planLimitResetAt
+            : null,
+        );
+
+        // The thread's own choice, read at each turn start and updated live by applyExtraUsage.
+        let extraUsageAllowed = false;
 
         const rememberProviderThread =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -12242,11 +12308,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           };
           readonly promptDropped?: boolean;
         }) {
-          // A turn stopped by the retry budget settles as failed with the retry's error.
-          const retryBudgetFailure = requested.context.retryBudgetFailure;
+          const stopFailure = requested.context.stopFailure;
+          const planLimitQuery =
+            stopFailure?.code === CLAUDE_PLAN_LIMIT_CODE ? yield* Ref.get(queryContext) : null;
           const input =
-            requested.status === "interrupted" && retryBudgetFailure !== undefined
-              ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
+            stopFailure !== undefined &&
+            (requested.status === "interrupted" ||
+              // The reply is done, but stopping its subagents leaves work to resume at the reset.
+              (requested.status === "completed" &&
+                planLimitQuery !== null &&
+                (yield* hasRunningSubagents(planLimitQuery))))
+              ? { ...requested, status: "failed" as const, failure: stopFailure }
               : requested;
           input.context.steersClosed = true;
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
@@ -13786,12 +13858,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
             }
             const context = yield* Ref.get(activeTurn);
+            const limitReached = adapterOptions.settings.stopAtPlanLimit
+              ? claudePlanLimitReached(rateLimitInfo, DateTime.toEpochMillis(now))
+              : undefined;
+            // Other threads stay held even while this one may use extra usage.
+            planLimitResetAt = limitReached?.planWide === true ? limitReached.resetAt : null;
+            const stopsHere = limitReached !== undefined && !extraUsageAllowed;
             if (context === null) {
               yield* bufferWakeMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
                 source: liveQuery.query,
                 message,
               });
+              // Subagents keep spending after their turn settled. The continuation replays this
+              // report and stops them, so the thread also resumes at the reset.
+              if (stopsHere && (yield* hasRunningSubagents(liveQuery))) {
+                yield* offerWakeContinuation(liveQuery.nativeThreadId);
+              }
+              return;
+            }
+            if (stopsHere) {
+              yield* beginPlanLimitStop(context, liveQuery, limitReached.resetAt);
               return;
             }
             const overageAllowed =
@@ -18164,6 +18251,25 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       ),
                     ),
                   );
+            extraUsageAllowed = turnInput.appThread.extraUsageAllowed === true;
+            const heldUntil =
+              userMessage === null || extraUsageAllowed ? null : yield* planLimitAhead;
+            if (heldUntil !== null) {
+              const failure = claudePlanLimitFailure(heldUntil);
+              yield* attachTurn;
+              // Claude has no conversation to resume if this process never got a prompt.
+              const leftNoSession = claudeQueryLeftNoSession(querySession);
+              // Marked as dropped, the prompt goes out with the turn that resumes at the reset.
+              yield* finalizeActiveTurn({
+                context,
+                status: "failed",
+                failure,
+                completedAt: yield* DateTime.now,
+                promptDropped: true,
+              });
+              if (leftNoSession) yield* closeLiveQueryForNativeThread(context.nativeThreadId);
+              return;
+            }
             if (userMessage !== null && !turnInput.resume) {
               yield* turnInput.onPromptOffer ?? Effect.void;
               yield* attachTurn;
@@ -19691,6 +19797,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
             if (live === undefined) return;
             yield* applySessionTitle(live.query, live.nativeThreadId, title);
+          }),
+          applyExtraUsage: Effect.fn("ClaudeAdapter.applyExtraUsage")(function* ({ allowed }) {
+            extraUsageAllowed = allowed;
+            if (allowed || !adapterOptions.settings.stopAtPlanLimit) return;
+            const context = yield* Ref.get(activeTurn);
+            const live = yield* Ref.get(queryContext);
+            const resetAt = yield* planLimitAhead;
+            if (context === null || live === null || resetAt === null) return;
+            yield* beginPlanLimitStop(context, live, resetAt);
           }),
           mcpSignIn: {
             start: Effect.fn("ClaudeAdapter.mcpSignIn.start")(function* ({
