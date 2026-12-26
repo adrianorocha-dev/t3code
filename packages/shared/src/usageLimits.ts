@@ -192,6 +192,8 @@ export function resolveNewThreadModelSelection(input: {
   };
 }
 
+/** T3 Code stopped the thread at the Claude plan limit; the account itself may still allow extra usage. */
+export const CLAUDE_PLAN_LIMIT_CODE = "claude_plan_limit_stop";
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
 export const CHATGPT_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded";
 /** A ChatGPT Business admin caps plan use in other apps; only the admin can raise it. */

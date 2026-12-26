@@ -290,6 +290,19 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "provider-session.apply-extra-usage":
+            return providerTurnControl
+              .applyExtraUsage({ threadId: effect.threadId, allowed: effect.request.allowed })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
           case "provider-turn.start":
             return startRun(effect, effect.request.runId, willRetry, options?.launchSlot).pipe(
               Effect.mapError(

@@ -4,6 +4,7 @@ import { MOBILE_THEME_IDS } from "@t3tools/shared/themePalettes";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  CLAUDE_PLAN_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -38,8 +39,10 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+const updateMetadata = vi.hoisted(() => vi.fn());
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => updateMetadata }));
 
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   getMobileThemeVariables,
   themeColorContrastRatio,
@@ -126,6 +129,7 @@ describe("UsageLimitRecoveryCard", () => {
         <UsageLimitRecoveryCard
           thread={failedThread(resetAt, code, errorClass)}
           environmentId={"env-1" as EnvironmentId}
+          onResume={null}
         />,
       ),
     );
@@ -134,5 +138,47 @@ describe("UsageLimitRecoveryCard", () => {
     expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
       actions,
     );
+  });
+
+  it("allows extra usage before it resumes a thread paused at the Claude plan limit", async () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: 0 });
+    const calls: Array<unknown> = [];
+    updateMetadata.mockImplementation(async (request: { input: unknown }) => {
+      calls.push(request.input);
+      return AsyncResult.success(undefined);
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    const render = (thread: EnvironmentThreadShell) =>
+      act(() =>
+        root.render(
+          <UsageLimitRecoveryCard
+            thread={thread}
+            environmentId={"env-1" as EnvironmentId}
+            onResume={async () => void calls.push("resume")}
+          />,
+        ),
+      );
+    const press = (label: string) =>
+      act(async () =>
+        [...container.querySelectorAll("button")]
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    const paused = failedThread(new Date(DAY_MS).toISOString(), CLAUDE_PLAN_LIMIT_CODE);
+    render(paused);
+    await press("Continue with extra usage");
+    expect(calls).toEqual([{ threadId: "thread-1", extraUsageAllowed: true }, "resume"]);
+
+    render({
+      ...paused,
+      extraUsageAllowed: true,
+      runtime: { ...paused.runtime!, status: "running" },
+    });
+    expect(container.textContent).toContain("Extra usage is on");
+    await press("Stop extra usage");
+    expect(calls.at(-1)).toEqual({ threadId: "thread-1", extraUsageAllowed: false });
   });
 });
