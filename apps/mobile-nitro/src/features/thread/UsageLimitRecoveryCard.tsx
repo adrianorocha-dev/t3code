@@ -11,6 +11,7 @@ import {
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  CLAUDE_PLAN_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -37,21 +38,26 @@ const formatResetDate = (iso: string) =>
  * apps/mobile's UsageLimitRecoveryCard above the composer: a failed run's usage limit, with
  * auto-resume and snooze at the reported reset, and ChatGPT's own notice and action.
  */
-export function UsageLimitRecoveryCard(props: {
-  readonly thread: EnvironmentThreadShell;
-  readonly environmentId: EnvironmentId;
-}) {
-  if (props.thread.runtime?.status !== "failed" || !props.thread.latestRun?.runId) return null;
+export function UsageLimitRecoveryCard(props: UsageLimitRecoveryCardProps) {
+  if (
+    props.thread.extraUsageAllowed !== true &&
+    (props.thread.runtime?.status !== "failed" || !props.thread.latestRun?.runId)
+  )
+    return null;
   return <UsageLimitRecoveryCardContent {...props} />;
 }
 
-function UsageLimitRecoveryCardContent(props: {
+interface UsageLimitRecoveryCardProps {
   readonly thread: EnvironmentThreadShell;
   readonly environmentId: EnvironmentId;
-}) {
+  /** Null while the thread cannot be resumed. */
+  readonly onResume: (() => Promise<void>) | null;
+}
+
+function UsageLimitRecoveryCardContent(props: UsageLimitRecoveryCardProps) {
   const theme = useTheme();
   const m = useMessages();
-  const { thread, environmentId } = props;
+  const { thread, environmentId, onResume } = props;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -83,13 +89,56 @@ function UsageLimitRecoveryCardContent(props: {
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
+  async function setExtraUsageAllowed(allowed: boolean) {
+    setPending(true);
+    setError(null);
+    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.updateMetadata, {
+      environmentId,
+      input: { threadId: thread.id, extraUsageAllowed: allowed },
+    });
+    if (result._tag === "Failure") {
+      setError(
+        errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
+          mNow(msg("Could not change extra usage.")),
+      );
+    } else if (allowed) {
+      await onResume?.();
+    }
+    setPending(false);
+  }
+
   if (
     thread.runtime?.status !== "failed" ||
     // Older servers report ChatGPT sharing limits as provider errors.
     (thread.runtime.lastErrorClass !== "usage_limit" && !chatGptLimit) ||
     !runId
-  )
-    return null;
+  ) {
+    if (thread.extraUsageAllowed !== true) return null;
+    return (
+      <View
+        layout={{ gap: 4, padding: 12, borderWidth: 1 }}
+        style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 12 }}
+      >
+        <Text fontSize={14} color={theme.muted}>
+          {m(msg("Extra usage is on. This thread keeps running past the plan limit."))}
+        </Text>
+        <View layout={{ flexDirection: "row", marginTop: -8, marginBottom: -12 }}>
+          <RecoveryAction
+            label={m(msg("Stop extra usage"))}
+            disabled={pending}
+            onPress={() => void setExtraUsageAllowed(false)}
+          />
+        </View>
+        {error ? (
+          <Text fontSize={14} color={theme.danger}>
+            {error}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+  const offersExtraUsage =
+    code === CLAUDE_PLAN_LIMIT_CODE && !resetPassed && thread.settledOverride !== "settled";
   const resumes = canSchedule && scheduled;
   const resumesUpcoming = resumes && !displayPassed;
   const isRetry = resetAt !== (thread.runtime.usageLimitResetAt ?? null);
@@ -214,7 +263,7 @@ function UsageLimitRecoveryCardContent(props: {
             {resetText}
           </Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || offersExtraUsage ? (
           // The margins cancel the 44 pt touch height so the links sit 8 pt under the text.
           <View
             layout={{
@@ -247,6 +296,13 @@ function UsageLimitRecoveryCardContent(props: {
                   onPress={() => void toggle("snooze")}
                 />
               </>
+            ) : null}
+            {offersExtraUsage ? (
+              <RecoveryAction
+                label={m(msg("Continue with extra usage"))}
+                disabled={pending || onResume === null}
+                onPress={() => void setExtraUsageAllowed(true)}
+              />
             ) : null}
           </View>
         ) : null}

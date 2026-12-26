@@ -262,6 +262,7 @@ export interface EnvironmentThreadShell {
   readonly limitRecovery?:
     | import("@t3tools/contracts/orchestrationV2").OrchestrationV2LimitRecovery
     | null;
+  readonly extraUsageAllowed?: boolean;
   readonly pinnedAt: string | null;
   readonly autoSettleDisabledAt?: string | null;
   readonly pinOrderKey: string | null;
@@ -459,6 +460,7 @@ export function presentThreadShell(
     snoozedUntil: nullableIso(thread.snoozedUntil ?? null),
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     limitRecovery: thread.limitRecovery ?? null,
+    ...(thread.extraUsageAllowed ? { extraUsageAllowed: true } : {}),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,

@@ -1314,6 +1314,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             key={shell.latestRun?.runId}
             thread={shell}
             environmentId={environmentId}
+            onResume={runControls.canResume && missingWorkspace === null ? stableResume : null}
           />
         ) : null}
         <ChildThreadApprovals threadRef={threadRef} />
@@ -1364,9 +1365,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       hideAccessory,
       missingWorkspace,
       openThreadReview,
+      runControls.canResume,
       runControls.queuedCount,
       shell,
       sideChatsShown,
+      stableResume,
       threadRef,
       toggleAgentsInspector,
     ],

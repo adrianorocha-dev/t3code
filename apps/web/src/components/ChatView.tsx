@@ -49,7 +49,10 @@ import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
-import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+import {
+  extraUsageAllowedBannerItem,
+  useUsageLimitRecoveryBannerItem,
+} from "./chat/UsageLimitRecoveryBanner";
 import {
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
@@ -3193,6 +3196,33 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
+  const { onResume, isResuming } = useComposerResume({
+    environmentId,
+    routeThreadKey,
+    currentRouteThreadKeyRef,
+    activeThread,
+    resumableRunId,
+    hasHeldQueuedRuns,
+    canResume: canResume && missingWorkspace === null,
+    isSendBusy,
+    isRevertingCheckpoint,
+    threadDetailLoading,
+    activeEnvironmentUnavailable,
+    runtimeMode,
+    localCheckoutBranchMismatch,
+    composerRef,
+    persistThreadSettingsForNextTurn,
+    clearUsageLimitsFor,
+    scrollToEnd,
+    setThreadError,
+  });
+  const setExtraUsageAllowed = async (threadId: ThreadId, extraUsageAllowed: boolean) => {
+    const result = await updateThreadMetadata({
+      environmentId,
+      input: { threadId, extraUsageAllowed },
+    });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  };
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
       ? {
@@ -3216,10 +3246,24 @@ export default function ChatView(props: ChatViewProps) {
             });
             if (result._tag === "Failure") throw squashAtomCommandFailure(result);
           },
+          canContinue: canResume && missingWorkspace === null && !isSendBusy && !isResuming,
+          onAllowExtraUsage: async () => {
+            await setExtraUsageAllowed(activeThreadShell.id, true);
+            // Resuming reads the open composer's model, which belongs to another thread by now.
+            if (currentRouteThreadKeyRef.current === routeThreadKey) await onResume();
+          },
         }
       : null,
     messages,
   );
+  const extraUsageBanner =
+    limitRecoveryRun === null && activeThreadShell?.extraUsageAllowed === true
+      ? extraUsageAllowedBannerItem(
+          activeThreadShell.id,
+          () => setExtraUsageAllowed(activeThreadShell.id, false),
+          messages,
+        )
+      : null;
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const codexCliNotice = useCodexCliNotice({
     environmentId,
@@ -3278,7 +3322,8 @@ export default function ChatView(props: ChatViewProps) {
             ),
           ]
         : [];
-    const limitRecoveryItems = limitRecoveryBanner === null ? [] : [limitRecoveryBanner];
+    const limitBanner = limitRecoveryBanner ?? extraUsageBanner;
+    const limitRecoveryItems = limitBanner === null ? [] : [limitBanner];
     const codexCliItems =
       codexCliNotice === null || limitRecoveryBanner !== null || activePendingApproval !== null
         ? []
@@ -3658,26 +3703,6 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
-  });
-  const { onResume, isResuming } = useComposerResume({
-    environmentId,
-    routeThreadKey,
-    currentRouteThreadKeyRef,
-    activeThread,
-    resumableRunId,
-    hasHeldQueuedRuns,
-    canResume: canResume && missingWorkspace === null,
-    isSendBusy,
-    isRevertingCheckpoint,
-    threadDetailLoading,
-    activeEnvironmentUnavailable,
-    runtimeMode,
-    localCheckoutBranchMismatch,
-    composerRef,
-    persistThreadSettingsForNextTurn,
-    clearUsageLimitsFor,
-    scrollToEnd,
-    setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,

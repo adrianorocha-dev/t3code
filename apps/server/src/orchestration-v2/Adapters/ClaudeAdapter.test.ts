@@ -12099,6 +12099,126 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  describe("stop at plan limit", () => {
+    const STOP_SETTINGS = { ...DEFAULT_CLAUDE_SETTINGS, stopAtPlanLimit: true };
+    const RESETS_AT_SECONDS = 7_200;
+    const RESET_AT = "1970-01-01T02:00:00.000Z";
+    const nearLimit = F.rateLimit({
+      status: "allowed",
+      rateLimitType: "five_hour",
+      resetsAt: RESETS_AT_SECONDS,
+      overageStatus: "allowed",
+      isUsingOverage: false,
+      unifiedWindows: {
+        five_hour: { utilization: 0.99, resetsAt: RESETS_AT_SECONDS, status: "allowed" },
+        seven_day: { utilization: 0.4, resetsAt: 400_000, status: "allowed" },
+      },
+    });
+    const assertPlanLimitStop = (
+      terminal: Effect.Success<ReturnType<ClaudeHarness["awaitTerminal"]>>,
+    ) => {
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.class, "usage_limit");
+      assert.equal(terminal.failure.resetAt, RESET_AT);
+    };
+
+    it.effect.each([false, true])(
+      "ends a running turn as a usage limit only when the setting is on: %s",
+      (stopAtPlanLimit) =>
+        Effect.gen(function* () {
+          const h = yield* makeClaudeHarness({
+            settings: { ...DEFAULT_CLAUDE_SETTINGS, stopAtPlanLimit },
+          });
+          yield* h.startTurn("Work through the backlog.");
+          yield* h.claude.emitAll([F.init(), F.assistantText("Working.")]);
+          yield* h.claude.emit(nearLimit);
+          if (!stopAtPlanLimit) {
+            assert.equal((yield* h.finishTurn()).status, "completed");
+            assert.equal(h.claude.closeCount(), 0);
+            return;
+          }
+          assertPlanLimitStop(yield* h.awaitTerminal(1));
+          assert.equal(h.claude.closeCount(), 1);
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("stops subagents that keep running after their turn settled", () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({ settings: STOP_SETTINGS });
+        yield* h.startTurn("Research this in the background.");
+        yield* h.claude.emitAll([
+          F.init(),
+          F.taskStarted({
+            taskId: "agent-1",
+            toolUseId: "toolu_agent",
+            description: "Research",
+            taskType: "local_agent",
+            isBackgrounded: true,
+          }),
+          F.result({ result: "Started a researcher." }),
+        ]);
+        assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+
+        yield* h.claude.emitAndWait(nearLimit);
+        yield* h.awaitContinuation(1);
+        yield* h.startWakeTurn("Background work.", { providerTurnOrdinal: 2 });
+        assertPlanLimitStop(yield* h.awaitTerminal(2));
+        assert.equal(h.claude.closeCount(), 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("holds new prompts back until the reset, then sends them again", () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({ settings: STOP_SETTINGS });
+        yield* h.startTurn("First.");
+        yield* h.claude.emitAll([F.init(), F.assistantText("Working.")]);
+        yield* h.claude.emit(nearLimit);
+        assertPlanLimitStop(yield* h.awaitTerminal(1));
+        const sent = h.claude.offers().length;
+
+        yield* h.startTurn("Second.", { providerTurnOrdinal: 2 });
+        const refused = yield* h.awaitTerminal(2);
+        assertPlanLimitStop(refused);
+        assert.equal(refused.promptDropped, true);
+        assert.lengthOf(h.claude.offers(), sent);
+
+        yield* TestClock.adjust(`${RESETS_AT_SECONDS} seconds`);
+        yield* h.startTurn("Continue where you left off.", { providerTurnOrdinal: 3 });
+        assert.lengthOf(h.claude.offers(), sent + 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("keeps a thread running that may use extra usage, until that is turned off", () =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness({ settings: STOP_SETTINGS });
+        yield* h.startTurn("First.");
+        yield* h.claude.emitAll([F.init(), F.assistantText("Working.")]);
+        yield* h.claude.emit(nearLimit);
+        assertPlanLimitStop(yield* h.awaitTerminal(1));
+        const sent = h.claude.offers().length;
+
+        const allowed = { appThread: { extraUsageAllowed: true } };
+        yield* h.startTurn("Continue.", { ...allowed, providerTurnOrdinal: 2 });
+        assert.lengthOf(h.claude.offers(), sent + 1);
+        yield* h.claude.emitAll([F.init(), nearLimit]);
+        assert.equal((yield* h.finishTurn("Done past the limit.")).status, "completed");
+
+        const turn = yield* h.startTurn("And the next part.", {
+          ...allowed,
+          providerTurnOrdinal: 3,
+        });
+        yield* h.claude.emitAndWait(nearLimit);
+        assert.lengthOf(h.harness.terminals(), 2);
+        yield* h.harness.session.applyExtraUsage!({
+          providerThread: turn.providerThread,
+          allowed: false,
+        });
+        assertPlanLimitStop(yield* h.awaitTerminal(3));
+      }).pipe(Effect.provide(layerAdapterTest)),
+    );
+  });
+
   it.effect(
     "leaves buffered wake messages queued behind an intervening user turn and tracks late prompt suggestions",
     () =>

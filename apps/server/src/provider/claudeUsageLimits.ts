@@ -168,6 +168,87 @@ export function claudeRateLimitEventToUpdate(
   return undefined;
 }
 
+// Below 100% because replies already in flight still count once the stop is sent.
+const PLAN_LIMIT_STOP_UTILIZATION = 0.98;
+
+const PLAN_WIDE_WINDOWS: ReadonlySet<string> = new Set(["five_hour", "seven_day"]);
+
+// The CLI reports every window on each event; the SDK types only the one it names.
+const decodeUnifiedWindows = Schema.decodeUnknownOption(
+  Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      utilization: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      resetsAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+);
+
+export interface ClaudePlanLimitReached {
+  /** When every used-up window has reset, or null when Claude gave no future time. */
+  readonly resetAt: string | null;
+  /** False when only a model's own window is used up, so other models can still run. */
+  readonly planWide: boolean;
+}
+
+/**
+ * Whether a rate-limit report shows the plan used up, or already billing extra usage. A window
+ * whose reset has passed is ignored, so a stale reading cannot stop a turn resumed at the reset.
+ */
+export function claudePlanLimitReached(
+  info: Pick<
+    SDKRateLimitInfo,
+    | "status"
+    | "resetsAt"
+    | "rateLimitType"
+    | "overageStatus"
+    | "isUsingOverage"
+    | "overageInUse"
+    | "utilization"
+  >,
+  nowMs: number,
+): ClaudePlanLimitReached | undefined {
+  const windows = Option.getOrElse(
+    decodeUnifiedWindows((info as { readonly unifiedWindows?: unknown }).unifiedWindows),
+    () => ({}),
+  );
+  const named =
+    info.rateLimitType === undefined || info.rateLimitType === "overage"
+      ? []
+      : [
+          [
+            info.rateLimitType,
+            { utilization: info.utilization, resetsAt: info.resetsAt, status: info.status },
+          ] as const,
+        ];
+  const usedUp = [...Object.entries(windows), ...named].flatMap(([id, window]) => {
+    const resetsAtMs = (window.resetsAt ?? 0) * 1000;
+    return resetsAtMs > nowMs &&
+      (window.status === "rejected" || (window.utilization ?? 0) >= PLAN_LIMIT_STOP_UTILIZATION)
+      ? [{ id, resetsAtMs }]
+      : [];
+  });
+  const usingExtraUsage =
+    info.isUsingOverage === true ||
+    info.overageInUse === true ||
+    (info.status === "rejected" &&
+      (info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"));
+  if (usedUp.length === 0) {
+    if (!usingExtraUsage) return undefined;
+    const window = named.find(([, { resetsAt }]) => (resetsAt ?? 0) * 1000 > nowMs);
+    return {
+      resetAt: isoFromEpochSeconds(window?.[1].resetsAt) ?? null,
+      planWide: window !== undefined && PLAN_WIDE_WINDOWS.has(window[0]),
+    };
+  }
+  const latestMs = Math.max(...usedUp.map((window) => window.resetsAtMs));
+  return {
+    resetAt: isoFromEpochSeconds(latestMs / 1000) ?? null,
+    planWide: usedUp.some((window) => PLAN_WIDE_WINDOWS.has(window.id)),
+  };
+}
+
 /** get_usage percentages are already 0-100. */
 export function claudeUsageResponseToLimits(input: {
   readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;

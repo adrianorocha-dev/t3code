@@ -41,6 +41,12 @@ Add a second Claude instance with **Add provider** in **Settings → Providers**
 
 - **Steering**: When you steer, T3 immediately asks Claude to move eligible shell commands and subagents to the background. Claude can then read your message while the work continues. The thread keeps waiting for the moved work. Other tools may need to finish first. If Claude exits or drops the message, T3 queues it for the next turn.
 - **Usage limits**: Mid-turn limit hits display the window and reset time; Claude holds the turn until reset, or you can stop and resume later.
+- **Extra usage**: If your Claude account has extra usage turned on, Claude keeps working past the plan limit and bills for it. Turn on **Stop at plan limit** in the Claude instance settings to pause instead:
+  - Threads stop when 98% of the session or weekly limit is used, and show as **Limited** until it resets. Prompts you send before then wait too.
+  - Turn on **Settings → Threads → Resume after usage limits** to continue them automatically at the reset.
+  - To pay for one important thread, choose **Continue with extra usage** on its limit banner. The thread keeps running past this and later limits until you choose **Stop extra usage**. Other threads stay paused, and forks and delegated threads need their own approval.
+  - The setting covers every thread on that instance. To use extra usage again everywhere, turn it off.
+  - It is not a hard cap: a reply in progress at the limit can still use a little extra usage. For a hard cap, set a spend limit in your Claude account.
 - **Task lists**: Add `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` in the instance's **Environment variables** to show Claude's task list progress in web and desktop threads.
 - **Auto mode**: Uses Claude Code's native auto mode (disabled if `disableAutoMode` is set in Claude's managed, user, or project settings). See [Permission modes](./permission-modes.md).
 

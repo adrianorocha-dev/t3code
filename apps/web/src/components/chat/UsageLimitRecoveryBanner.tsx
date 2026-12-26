@@ -1,7 +1,7 @@
 import { mSource, useMessages, T, msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { MessageResolver } from "~/i18n/messages";
-import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2LimitRecovery,
   OrchestrationV2LimitRecoveryUpdate,
@@ -12,6 +12,7 @@ import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-ex
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  CLAUDE_PLAN_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import { GaugeIcon } from "lucide-react";
 import { useState } from "react";
@@ -38,6 +39,8 @@ type RecoveryProps = {
   resetPassed?: boolean;
   displayPassed?: boolean;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
+  canContinue: boolean;
+  onAllowExtraUsage: () => Promise<void>;
 };
 
 function parseEpochMs(isoDate: string | null): number | null {
@@ -124,7 +127,23 @@ function usageLimitRecoveryBannerItem(
       icon: <GaugeIcon />,
       title: resolve(msg("Usage limit reached")),
       description: resetDescription,
-      actions: recoveryActions,
+      actions:
+        errorCode === CLAUDE_PLAN_LIMIT_CODE &&
+        !resetPassed &&
+        !props.settled &&
+        !props.requestPending ? (
+          <>
+            {recoveryActions}
+            <ExtraUsageAction
+              key={`extra-usage:${runId}`}
+              allow
+              disabled={!props.canContinue}
+              onAction={props.onAllowExtraUsage}
+            />
+          </>
+        ) : (
+          recoveryActions
+        ),
     };
   }
   // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
@@ -155,6 +174,61 @@ function usageLimitRecoveryBannerItem(
       </>
     ),
   };
+}
+
+/** Stays up while a thread may spend past the plan limit, so the choice can be taken back. */
+export function extraUsageAllowedBannerItem(
+  threadId: ThreadId,
+  onStop: () => Promise<void>,
+  resolve: MessageResolver = mSource,
+): ComposerBannerStackItem {
+  return {
+    id: `extra-usage-allowed:${threadId}`,
+    variant: "info",
+    group: "environment",
+    icon: <GaugeIcon />,
+    title: resolve(msg("Extra usage is on")),
+    description: resolve(msg("This thread keeps running past the plan limit.")),
+    actions: <ExtraUsageAction allow={false} onAction={onStop} />,
+  };
+}
+
+function ExtraUsageAction(props: {
+  readonly allow: boolean;
+  readonly disabled?: boolean;
+  readonly onAction: () => Promise<void>;
+}) {
+  const m = useMessages();
+  const gt = useGT();
+  const [pending, setPending] = useState(false);
+  async function run() {
+    setPending(true);
+    try {
+      await props.onAction();
+    } catch (cause) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not change extra usage")),
+        description: thrownErrorMessage(cause, m) ?? m(msg("An error occurred.")),
+      });
+    }
+    setPending(false);
+  }
+  return (
+    <span className="px-1">
+      <InlineButton
+        touchTarget="padded"
+        disabled={pending || props.disabled}
+        onClick={() => void run()}
+      >
+        {pending
+          ? gt`Saving...`
+          : props.allow
+            ? gt`Continue with extra usage`
+            : gt`Stop extra usage`}
+      </InlineButton>
+    </span>
+  );
 }
 
 function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {

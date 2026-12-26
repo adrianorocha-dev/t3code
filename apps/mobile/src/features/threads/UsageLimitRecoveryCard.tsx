@@ -12,6 +12,7 @@ import {
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  CLAUDE_PLAN_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import * as Clipboard from "expo-clipboard";
 import { useMessages, T, useGT } from "gt-react-native";
@@ -29,9 +30,12 @@ import { useAtomCommand } from "../../state/use-atom-command";
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  onResume,
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  /** Null while the thread cannot be resumed. */
+  onResume: (() => Promise<void>) | null;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -67,13 +71,50 @@ export function UsageLimitRecoveryCard({
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
+  async function setExtraUsageAllowed(allowed: boolean) {
+    setPending(true);
+    setError(null);
+    const result = await updateMetadata({
+      environmentId,
+      input: { threadId: thread.id, extraUsageAllowed: allowed },
+    });
+    if (AsyncResult.isFailure(result)) {
+      const cause = squashAtomCommandFailure(result);
+      setError(errorDisplayMessage(cause, m) ?? gt`Could not change extra usage.`);
+    } else if (allowed) {
+      await onResume?.();
+    }
+    setPending(false);
+  }
   if (
     thread.runtime?.status !== "failed" ||
     // Older servers report ChatGPT sharing limits as provider errors.
     (thread.runtime.lastErrorClass !== "usage_limit" && !chatGptLimit) ||
     !runId
-  )
-    return null;
+  ) {
+    if (thread.extraUsageAllowed !== true) return null;
+    return (
+      <View className="mx-3 mb-2 gap-1 rounded-xl border border-border bg-screen p-3">
+        <Text className="text-sm text-foreground-muted">
+          <T>Extra usage is on. This thread keeps running past the plan limit.</T>
+        </Text>
+        <View className="-mb-3 -mt-2 flex-row">
+          <RecoveryAction
+            label={gt`Stop extra usage`}
+            disabled={pending}
+            onPress={() => void setExtraUsageAllowed(false)}
+          />
+        </View>
+        {error ? (
+          <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+            {error}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+  const offersExtraUsage =
+    code === CLAUDE_PLAN_LIMIT_CODE && !resetPassed && thread.settledOverride !== "settled";
   const resumes = canSchedule && scheduled;
   const resumesUpcoming = resumes && !displayPassed;
   const isRetry = resetAt !== (thread.runtime.usageLimitResetAt ?? null);
@@ -199,7 +240,7 @@ export function UsageLimitRecoveryCard({
         {workspaceLimit && isRetry && resumes && resetText !== null ? (
           <Text className="text-sm text-foreground-muted">{resetText}</Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || offersExtraUsage ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
             {chatGptLimit ? (
@@ -229,6 +270,13 @@ export function UsageLimitRecoveryCard({
                   onPress={() => void toggle("snooze")}
                 />
               </>
+            ) : null}
+            {offersExtraUsage ? (
+              <RecoveryAction
+                label={gt`Continue with extra usage`}
+                disabled={pending || onResume === null}
+                onPress={() => void setExtraUsageAllowed(true)}
+              />
             ) : null}
           </View>
         ) : null}
