@@ -64,6 +64,10 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     title: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("provider-session.apply-extra-usage"),
+    allowed: Schema.Boolean,
+  }),
+  Schema.Struct({
     type: Schema.Literal("provider-turn.start"),
     runId: RunId,
   }),
@@ -170,6 +174,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
 export const PROCESS_BOUND_EFFECT_TYPES = [
   "provider-session.apply-model-selection",
   "provider-session.apply-thread-title",
+  "provider-session.apply-extra-usage",
   "provider-turn.start",
   "provider-turn.interrupt",
   "provider-turn.steer",
@@ -187,6 +192,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "provider-session.detach": "control",
   "provider-session.apply-model-selection": "control",
   "provider-session.apply-thread-title": "control",
+  "provider-session.apply-extra-usage": "control",
   "delegated-tasks.stop": "control",
   "provider-thread.rollback": "control",
   "provider-turn.start": "turns",

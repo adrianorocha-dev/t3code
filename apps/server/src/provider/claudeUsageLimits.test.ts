@@ -1,6 +1,11 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { claudeRateLimitEventToUpdate, claudeUsageResponseToLimits } from "./claudeUsageLimits.ts";
+import {
+  claudePlanLimitReached,
+  claudeRateLimitEventToUpdate,
+  claudeUsageResponseToLimits,
+} from "./claudeUsageLimits.ts";
 
 const checkedAt = "2026-07-18T10:00:00.000Z";
 const noNames = { overageIncluded: undefined } as const;
@@ -122,6 +127,78 @@ describe("claudeUsageResponseToLimits", () => {
       },
       monthlyWindow,
     ]);
+  });
+});
+
+describe("claudePlanLimitReached", () => {
+  const nowMs = Date.parse(checkedAt);
+  const at = (hours: number) => nowMs / 1000 + hours * 3_600;
+  const iso = (hours: number) => DateTime.formatIso(DateTime.makeUnsafe(nowMs + hours * 3_600_000));
+  // An account with extra usage on reports it as allowed long before the plan runs out.
+  const event = (
+    windows: Record<string, { utilization: number; resetsAt: number; status?: string }>,
+    overrides: object = {},
+  ) => ({
+    status: "allowed" as const,
+    rateLimitType: "five_hour" as const,
+    resetsAt: windows.five_hour?.resetsAt ?? at(2),
+    overageStatus: "allowed" as const,
+    isUsingOverage: false,
+    unifiedWindows: windows,
+    ...overrides,
+  });
+
+  it.each([
+    {
+      name: "room left with extra usage merely allowed",
+      info: event({
+        five_hour: { utilization: 0.97, resetsAt: at(2) },
+        seven_day: { utilization: 0.4, resetsAt: at(90) },
+      }),
+      expected: undefined,
+    },
+    {
+      name: "session window about to run out",
+      info: event({
+        five_hour: { utilization: 0.98, resetsAt: at(2) },
+        seven_day: { utilization: 0.4, resetsAt: at(90) },
+      }),
+      expected: { resetAt: iso(2), planWide: true },
+    },
+    {
+      name: "both windows used up waits for the later reset",
+      info: event({
+        five_hour: { utilization: 1, resetsAt: at(2) },
+        seven_day: { utilization: 0.99, resetsAt: at(90) },
+      }),
+      expected: { resetAt: iso(90), planWide: true },
+    },
+    {
+      name: "only a model's own window used up",
+      info: event({
+        five_hour: { utilization: 0.1, resetsAt: at(2) },
+        seven_day_overage_included: { utilization: 1, resetsAt: at(90) },
+      }),
+      expected: { resetAt: iso(90), planWide: false },
+    },
+    {
+      name: "a stale reading whose reset has passed",
+      info: event({ five_hour: { utilization: 1, resetsAt: at(-1) } }),
+      expected: undefined,
+    },
+    {
+      name: "already billing extra usage, from a CLI that sends no windows",
+      info: {
+        status: "rejected" as const,
+        rateLimitType: "five_hour" as const,
+        resetsAt: at(2),
+        overageStatus: "allowed" as const,
+        isUsingOverage: true,
+      },
+      expected: { resetAt: iso(2), planWide: true },
+    },
+  ])("$name", ({ info, expected }) => {
+    expect(claudePlanLimitReached(info, nowMs)).toEqual(expected);
   });
 });
 

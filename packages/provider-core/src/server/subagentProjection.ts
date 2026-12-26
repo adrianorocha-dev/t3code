@@ -105,6 +105,8 @@ export function makeSubagentChildThread(input: {
     pinnedAt: null,
     pinOrderKey: null,
     autoSettleDisabledAt: null,
+    // Accepting paid usage covers only the thread it was given for.
+    extraUsageAllowed: undefined,
     // A guest link belongs to the thread it was made for.
     guestShare: null,
     lastResultAt: null,

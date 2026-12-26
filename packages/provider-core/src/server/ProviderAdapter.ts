@@ -1106,6 +1106,11 @@ export interface ProviderAdapterSessionRuntime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly title: string;
   }) => Effect.Effect<void, ProviderAdapterError>;
+  /** Tells a running session whether its thread may use paid extra usage; otherwise the next turn does. */
+  readonly applyExtraUsage?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly allowed: boolean;
+  }) => Effect.Effect<void, ProviderAdapterError>;
   readonly stopTask?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly taskId: string;
