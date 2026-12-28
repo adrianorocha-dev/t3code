@@ -1016,6 +1016,18 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.notInclude(entitlements, "com.apple.developer.web-browser.public-key-credential");
   });
 
+  it("leaves out entitlements that need a provisioning profile when signing without one", () => {
+    const entitlements = renderMacPasskeyEntitlements(undefined, {
+      touchIdKeychainAccessGroup: undefined,
+      browserPasskeys: false,
+    });
+
+    assert.notInclude(entitlements, "com.apple.developer.");
+    assert.notInclude(entitlements, "com.apple.application-identifier");
+    assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
+    assert.include(entitlements, "<key>com.apple.security.device.audio-input</key>");
+  });
+
   it("grants in-app browser passkey entitlements only when the provisioning profile does", () => {
     const configuration = { appId: "com.t3tools.t3code", teamId: "ABC1234567" };
     const profile = (entitlements: string, outside = "") =>
