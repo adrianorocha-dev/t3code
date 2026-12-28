@@ -58,6 +58,8 @@ export interface UpdatesHarnessOptions {
   readonly wslBackend?: boolean;
   readonly metered?: boolean;
   readonly alwaysOn?: boolean;
+  /** Reports a database that cannot be copied, so the backup before an install fails. */
+  readonly unreadableDatabase?: boolean;
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -316,7 +318,12 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
             }),
           );
     },
-    exists: (path) => Effect.succeed(!deletedFiles.has(path)),
+    exists: (path) =>
+      Effect.succeed(
+        path.endsWith("statev2.sqlite")
+          ? options.unreadableDatabase === true
+          : !deletedFiles.has(path),
+      ),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>
       Effect.sync(() => {
