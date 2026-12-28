@@ -12,6 +12,7 @@ This file is for the agent that brings in a new upstream version. The code shows
 - If upstream ships its own version of a patch, stop and ask before dropping ours. List what upstream's version does not cover.
 - If you cannot keep one of the rules listed under a patch, stop and say which one. Do not ship a weaker version.
 - When a patch changes, update its section in the same commit.
+- Keep one commit per patch, with the same title. Fix a patch by amending its commit, not by adding another.
 
 ## Pause at the plan limit
 
@@ -84,3 +85,37 @@ vp test run src/features/threads/UsageLimitRecoveryCard.test.tsx
 ### When to drop it
 
 When upstream can pause a Claude thread before it uses extra usage, resume it at the reset, and let a single thread through.
+
+## Nightly sync and build
+
+### Why
+
+The fork should follow upstream without manual work, and end up as something that can be installed. The banner buttons are part of the app, not the server, so a server package alone would not show them. That is why the Mac app is built too.
+
+### What it does
+
+`scripts/personal/nightly.sh` runs every night from its own clone. It:
+
+1. Updates `main` to match upstream.
+2. Moves the patches onto the newest upstream nightly that has been published. Upstream publishes one only after its own tests pass.
+3. Pushes a `personal/v…` tag. That starts `.github/workflows/personal-build.yml`, which runs `scripts/personal/check.sh` and builds the Linux server and the Mac app.
+4. Moves `personal/patches` on GitHub, only if all of that passed.
+5. Downloads the build to `~/t3code-builds/v<version>` and deletes the copies on GitHub. The last five builds are kept.
+
+### When it stops
+
+- **Exit code 10:** the patches need fixing. Resolve the conflict with the rules above, finish the rebase, then run `scripts/personal/nightly.sh --continue`.
+- **Exit code 11:** a check or build failed on GitHub. If the patches caused it, amend the patch and run with `--continue`. If it was a network or runner problem, run `gh run rerun <run> --failed`, then `--continue`.
+- If you cannot fix it while keeping every rule, stop. `personal/patches` and the last good build are untouched.
+
+### Rules to keep
+
+- `main` never gets a commit of its own. The workflow starts from a tag because GitHub reads the workflow file from the tagged commit, so `main` does not need it.
+- Never skip, weaken or delete a check to get a build through.
+- Versions use upstream's `preview` form. Those builds do not update themselves, so upstream's release cannot replace ours. `scripts/personal/version.sh` maps them to the nightly they came from.
+- Builds stay private. Upstream's `TRADEMARK.md` does not allow publishing builds under the T3 Code name, so do not make GitHub releases from them.
+- The nightly run never installs anything. Installing restarts the server and stops running agents, so the user does that.
+
+### When to drop it
+
+When there are no patches left.
