@@ -12,6 +12,7 @@ This file is for the agent that brings in a new upstream version. The code shows
 - If upstream ships its own version of a patch, stop and ask before dropping ours. List what upstream's version does not cover.
 - If you cannot keep one of the rules listed under a patch, stop and say which one. Do not ship a weaker version.
 - When a patch changes, update its section in the same commit.
+- Keep one commit per patch, with the same title. Fix a patch by amending its commit, not by adding another.
 
 ## Pause at the plan limit
 
@@ -84,3 +85,65 @@ vp test run src/features/threads/UsageLimitRecoveryCard.test.tsx
 ### When to drop it
 
 When upstream can pause a Claude thread before it uses extra usage, resume it at the reset, and let a single thread through.
+
+## Nightly sync and build
+
+### Why
+
+The fork should follow upstream without manual work, and T3 Code should offer the result through its own **Update** button. Installing by hand skips the database backup, the trial start and the rollback that the button gives a server.
+
+The banner buttons are part of the app, not the server, so a server package alone would not show them. That is why the Mac app is built too.
+
+### What it does
+
+On the Linux machine, `scripts/personal/nightly.sh` runs every night from its own clone. It:
+
+1. Updates `main` to match upstream.
+2. Moves the patches onto the newest upstream nightly that has been published. Upstream publishes one only after its own tests pass.
+3. Pushes a `personal/v…` tag. That starts `.github/workflows/personal-build.yml`, which runs `scripts/personal/check.sh` and builds the Linux server.
+4. Downloads the server to `~/t3code-builds/v<version>`. The last five builds are kept.
+5. Moves `personal/patches` on GitHub, only if the checks and the server build passed, and deletes the build's copy on GitHub.
+
+On the Mac, launchd runs `scripts/personal/mac-build.sh` every hour from a clone of its own. When `personal/patches` has a new version and the Mac is on power, it builds the app, signs it with the Developer ID in that Mac's keychain, checks it, and puts it in `~/t3code-builds`. It tries a version three times, then shows a notification.
+
+How an update reaches the user:
+
+1. `update-feed.py` serves `~/t3code-builds` on each machine, to that machine only. `scripts/personal/setup.sh` installs it.
+2. The Mac app looks there because it is built with upstream's mock update option. It shows **Update**.
+3. Once updated, the app sees that the server is older and shows **Update server**. The server downloads that version from its own machine, because `T3CODE_RELEASE_BASE_URL` is set on `t3code.service`.
+
+Two changes to upstream's code support this:
+
+- The desktop app copies its database to `~/.t3/desktop-update-backup` before it installs an update, and does not install if that fails. Upstream only does this for servers. See `apps/desktop/src/updates/databaseBackup.ts`.
+- `T3CODE_MACOS_PROVISIONING_PROFILE=none` signs a Mac build without a provisioning profile. Only upstream's Apple team can get one for this app. The app then has no Touch ID passkeys in its browser.
+
+### When it stops
+
+- **Exit code 10:** the patches need fixing. Resolve the conflict with the rules above, finish the rebase, then run `scripts/personal/nightly.sh --continue`.
+- **Exit code 11:** a check or build failed on GitHub. If the patches caused it, amend the patch and run with `--continue`. If it was a network problem, run `gh run rerun <run> --failed`, then `--continue`.
+- **The Mac build failed three times:** read `~/t3code-builds/mac-build.log` on the Mac. After fixing the cause, delete `~/t3code-builds/.mac-build-failures` to try the same version again.
+- If you cannot fix it while keeping every rule, stop. `personal/patches` and the last good build are untouched.
+- The server logs "Could not stage a server update" every hour while upstream has a newer nightly. That is expected: it looks for upstream's version here and does not find it.
+
+### Rules to keep
+
+- `main` never gets a commit of its own. The workflow starts from a tag because GitHub reads the workflow file from the tagged commit, so `main` does not need it.
+- Never skip, weaken or delete a check to get a build through.
+- Versions use upstream's `nightly` form, because T3 Code offers no updates between `preview` builds. `scripts/personal/version.sh` maps them to the nightly they came from.
+- Upstream's release must not replace ours. The app and the server may only look for updates in `~/t3code-builds`.
+- Builds stay private. Upstream's `TRADEMARK.md` does not allow publishing builds under the T3 Code name, so do not make GitHub releases from them. The Mac app is built on the Mac so that the signing key never leaves it.
+- `~/t3code-builds` also holds backups with settings in them. `update-feed.py` must keep serving build files only, and only to its own machine.
+- Always sign the Mac app with the same Developer ID. macOS refuses an update signed by anyone else.
+- No script here installs an update. Installing restarts T3 Code, so the user clicks **Update**.
+
+### Set up a machine
+
+Clone the fork, add `upstream`, run `git config t3code.nightly true` in the clone, then run `scripts/personal/setup.sh`. The first build in this form has to be installed by hand.
+
+### Checks
+
+From `apps/desktop`: `vp test run src/updates`. From `scripts`: `vp test run build-desktop-artifact.test.ts`.
+
+### When to drop it
+
+When there are no patches left.
